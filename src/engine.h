@@ -1,6 +1,16 @@
 /*
  * My-Async-Profiler
- * 引擎抽象基类 - 对标 async-profiler/src/engine.h
+ * 引擎抽象 - 严格对标 async-profiler/src/engine.h
+ *
+ * 设计要点（从原版源码理解）：
+ *   Q: 为什么 Engine 是基类？
+ *   A: CPU/Alloc/Lock 等引擎都继承此类，实现多态。
+ *
+ *   Q: 为什么 _enabled 是 static volatile？
+ *   A: 全局唯一，所有引擎共享；volatile 保证可见性。
+ *
+ *   Q: 为什么 updateCounter 用 CAS？
+ *   A: 原子更新计数器，实现限流。
  */
 
 #ifndef _ENGINE_H
@@ -9,22 +19,18 @@
 #include "arguments.h"
 
 
-// Engine 基类
-// 不同的采样引擎（CPU/Alloc/Lock/WallClock）都继承此类
 class Engine {
   protected:
-    static volatile bool _enabled;  // 全局启用标志
+    static volatile bool _enabled;
 
-    // 更新计数器（用于限流）
-    // 返回 true 表示达到间隔，应该采样
-    static bool updateCounter(volatile u64& counter, u64 value, u64 interval) {
+    static bool updateCounter(volatile unsigned long long& counter, unsigned long long value, unsigned long long interval) {
         if (interval <= 1) {
             return true;
         }
 
         while (true) {
-            u64 prev = counter;
-            u64 next = prev + value;
+            unsigned long long prev = counter;
+            unsigned long long next = prev + value;
             if (next < interval) {
                 if (__sync_bool_compare_and_swap(&counter, prev, next)) {
                     return false;
@@ -38,37 +44,24 @@ class Engine {
     }
 
   public:
-    virtual ~Engine() {}
-
-    // 引擎类型名
     virtual const char* type() {
         return "noop";
     }
 
-    // 显示标题
     virtual const char* title() {
         return "Flame Graph";
     }
 
-    // 单位（samples/total 等）
     virtual const char* units() {
         return "total";
     }
 
-    // 启动引擎
-    virtual Error start(Arguments& args) {
-        return Error::OK;
-    }
+    virtual Error start(Arguments& args);
+    virtual void stop();
 
-    // 停止引擎
-    virtual void stop() {
-    }
-
-    // 启用/禁用事件
     void enableEvents(bool enabled) {
         _enabled = enabled;
     }
 };
-
 
 #endif // _ENGINE_H

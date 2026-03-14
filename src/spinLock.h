@@ -1,11 +1,16 @@
 /*
  * My-Async-Profiler
- * 自旋锁实现 - 对标 async-profiler/src/spinLock.h
- * 
- * 为什么需要 SpinLock？
- *   - 信号处理器中不能使用普通 Mutex（会阻塞）
- *   - SpinLock 使用 CAS 忙等待，不会阻塞
- *   - GCC atomic builtins 保证内存屏障
+ * 自旋锁 - 严格对标 async-profiler/src/spinLock.h
+ *
+ * 设计要点（从原版源码理解）：
+ *   Q: 为什么不能在信号处理器中使用普通 Mutex？
+ *   A: 因为会阻塞。线程被中断时可能已持有锁，再次获取会死锁。
+ *
+ *   Q: 为什么用 CAS 忙等待？
+ *   A: 不阻塞，适合信号处理器。
+ *
+ *   Q: 为什么支持共享锁？
+ *   A: 读多写少场景，多个读者可以并发读。
  */
 
 #ifndef _SPINLOCK_H
@@ -14,14 +19,13 @@
 #include "arch.h"
 
 
-// 不能在信号处理器中使用普通互斥锁
-// 这个锁基于 CAS 忙等待实现
+// Cannot use regular mutexes inside signal handler.
+// This lock is based on CAS busy loop. GCC atomic builtins imply full barrier.
 class SpinLock {
   private:
-    // 锁状态：
-    //   0  - 未锁定
-    //   1  - 独占锁
-    //  <0  - 共享锁（多个读者）
+    //  0 - unlocked
+    //  1 - exclusive lock
+    // <0 - shared lock
     volatile int _lock;
 
   public:
@@ -32,24 +36,20 @@ class SpinLock {
         _lock = 0;
     }
 
-    // 尝试获取独占锁（非阻塞）
     bool tryLock() {
         return __sync_bool_compare_and_swap(&_lock, 0, 1);
     }
 
-    // 获取独占锁（阻塞，自旋等待）
     void lock() {
         while (!tryLock()) {
-            spinPause();  // 降低 CPU 功耗
+            spinPause();
         }
     }
 
-    // 释放独占锁
     void unlock() {
         __sync_fetch_and_sub(&_lock, 1);
     }
 
-    // 尝试获取共享锁（非阻塞）
     bool tryLockShared() {
         int value;
         while ((value = _lock) <= 0) {
@@ -60,7 +60,6 @@ class SpinLock {
         return false;
     }
 
-    // 获取共享锁（阻塞，自旋等待）
     void lockShared() {
         int value;
         while ((value = _lock) > 0 || !__sync_bool_compare_and_swap(&_lock, value, value - 1)) {
@@ -68,11 +67,9 @@ class SpinLock {
         }
     }
 
-    // 释放共享锁
     void unlockShared() {
         __sync_fetch_and_add(&_lock, 1);
     }
 };
-
 
 #endif // _SPINLOCK_H

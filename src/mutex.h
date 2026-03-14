@@ -1,6 +1,16 @@
 /*
  * My-Async-Profiler
- * 互斥锁封装 - 对标 async-profiler/src/mutex.h
+ * 互斥锁 - 严格对标 async-profiler/src/mutex.h
+ *
+ * 设计要点（从原版源码理解）：
+ *   Q: 为什么需要 Mutex？
+ *   A: SpinLock 适合短临界区，Mutex 适合长临界区。
+ *
+ *   Q: 为什么用 pthread_mutex_t？
+ *   A: Linux 原生支持，高效可靠。
+ *
+ *   Q: 为什么需要 WaitableMutex？
+ *   A: 支持等待/通知模式，用于定时器线程。
  */
 
 #ifndef _MUTEX_H
@@ -10,7 +20,6 @@
 #include "arch.h"
 
 
-// 普通 Mutex（不能在信号处理器中使用）
 class Mutex {
   protected:
     pthread_mutex_t _mutex;
@@ -18,10 +27,6 @@ class Mutex {
   public:
     Mutex() {
         pthread_mutex_init(&_mutex, NULL);
-    }
-
-    ~Mutex() {
-        pthread_mutex_destroy(&_mutex);
     }
 
     bool tryLock() {
@@ -37,8 +42,6 @@ class Mutex {
     }
 };
 
-
-// 带条件变量的 Mutex（用于等待/通知）
 class WaitableMutex : public Mutex {
   protected:
     pthread_cond_t _cond;
@@ -48,25 +51,12 @@ class WaitableMutex : public Mutex {
         pthread_cond_init(&_cond, NULL);
     }
 
-    ~WaitableMutex() {
-        pthread_cond_destroy(&_cond);
-    }
-
-    // 等待直到指定时间（wall_time 是微秒）
-    bool waitUntil(u64 wall_time) {
-        struct timespec ts;
-        ts.tv_sec = wall_time / 1000000;
-        ts.tv_nsec = (wall_time % 1000000) * 1000;
-        return pthread_cond_timedwait(&_cond, &_mutex, &ts) == 0;
-    }
-
+    bool waitUntil(u64 wall_time);
     void notify() {
         pthread_cond_signal(&_cond);
     }
 };
 
-
-// RAII 自动锁管理
 class MutexLocker {
   private:
     Mutex* _mutex;
@@ -80,6 +70,5 @@ class MutexLocker {
         _mutex->unlock();
     }
 };
-
 
 #endif // _MUTEX_H
